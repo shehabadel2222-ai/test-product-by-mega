@@ -2,7 +2,7 @@ const express = require('express');
 const { Pool } = require('pg');
 
 const app = express();
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -41,13 +41,71 @@ async function initDb() {
       ADD COLUMN IF NOT EXISTS test_fee NUMERIC(12, 2) DEFAULT 50,
       ADD COLUMN IF NOT EXISTS profit_per_unit NUMERIC(12, 2) DEFAULT 0,
       ADD COLUMN IF NOT EXISTS margin_pct NUMERIC(6, 2) DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '';
+      ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '',
+      ADD COLUMN IF NOT EXISTS image_data TEXT DEFAULT '',
+      ADD COLUMN IF NOT EXISTS image_score INTEGER DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS image_review TEXT DEFAULT '',
+      ADD COLUMN IF NOT EXISTS ad_budget NUMERIC(12, 2) DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS est_reach INTEGER DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS est_orders INTEGER DEFAULT 0;
   `);
 }
 
 initDb().catch((err) => {
   console.error('DB init warning:', err.message);
 });
+
+function evaluateProduct({ hasImage, unitCost, proposedPrice, marginPct, adBudget, category, notes }) {
+  let score = 55;
+  const strengths = [];
+  const weaknesses = [];
+
+  if (hasImage) {
+    score += 20;
+    strengths.push('تم إرفاق صورة للمنتج مما يعزز جاهزية الاختبار البصري');
+  } else {
+    weaknesses.push('لم يتم إرفاق صورة للمنتج بعد؛ وجود صورة واضحة يرفع جودة التقييم');
+  }
+
+  if (marginPct >= 40) {
+    score += 15;
+    strengths.push(`هامش ربح جيد (${marginPct.toFixed(1)}%) يتحمل مصاريف التسويق والاختبار`);
+  } else if (marginPct > 0) {
+    score += 5;
+    weaknesses.push(`هامش الربح (${marginPct.toFixed(1)}%) متوسط؛ راجع التكلفة أو السعر لرفع الأمان`);
+  } else {
+    weaknesses.push('لا يوجد هامش ربح إيجابي بالسعر والتكلفة الحاليين');
+  }
+
+  if (proposedPrice > 0 && unitCost >= 0) {
+    strengths.push(`تسعير محدد بوضوح عند ${proposedPrice.toFixed(2)} ج.م`);
+  }
+
+  if (!notes || notes.trim().length < 5) {
+    weaknesses.push('إضافة وصف مختصر للخامة والجمهور المستهدف تحسّن دقة المحاكاة');
+  } else {
+    score += 5;
+    strengths.push('تتوفر ملاحظات وصفية مساعدة لتحديد زاوية العرض');
+  }
+
+  score = Math.max(10, Math.min(98, score));
+
+  // تقدير الحملة والطلب بناءً على ميزانية الاختبار والسعر والهامش
+  const budget = Math.max(0, Number(adBudget) || 0);
+  const effectiveBudget = budget > 0 ? budget : 500;
+  const cpm = 45; // تقدير متوسط تكلفة الألف ظهور بالجنيه
+  const estReach = Math.round((effectiveBudget / cpm) * 1000);
+  const priceFactor = proposedPrice > 5000 ? 0.65 : proposedPrice > 1500 ? 0.85 : 1.0;
+  const marginFactor = marginPct >= 35 ? 1.15 : marginPct >= 15 ? 1.0 : 0.7;
+  const estOrders = Math.max(0, Math.round((effectiveBudget / 140) * priceFactor * marginFactor));
+
+  const reviewText =
+    `التقييم البصري: ${score}/100 | ` +
+    `نقاط القوة: ${strengths.length ? strengths.join('، ') : 'بيانات أولية'} | ` +
+    `نقاط التحسين: ${weaknesses.length ? weaknesses.join('، ') : 'لا توجد ملاحظات سلبية بارزة'}`;
+
+  return { score, reviewText, estReach, estOrders };
+}
 
 app.get('/api/health', async (req, res) => {
   try {
@@ -77,7 +135,13 @@ app.post('/api/tests', async (req, res) => {
     const category = String(req.body.category || 'عام').trim() || 'عام';
     const unitCost = Math.max(0, Number(req.body.unit_cost) || 0);
     const proposedPrice = Math.max(0, Number(req.body.proposed_price) || 0);
+    const adBudget = Math.max(0, Number(req.body.ad_budget) || 0);
     const notes = String(req.body.notes || '').trim();
+    const imageData = typeof req.body.image_data === 'string' ? req.body.image_data : '';
+
+    if (imageData && imageData.length > 4500000) {
+      return res.status(400).json({ ok: false, error: 'حجم الصورة كبير جداً، اختر صورة أصغر (أقل من ~3 ميجابايت)' });
+    }
 
     if (!phone) {
       return res.status(400).json({ ok: false, error: 'رقم الهاتف مطلوب لربط النموذج بحساب المستخدم' });
@@ -98,12 +162,38 @@ app.post('/api/tests', async (req, res) => {
       ? Number((((proposedPrice - unitCost) / proposedPrice) * 100).toFixed(2))
       : 0;
 
+    const evalResult = evaluateProduct({
+      hasImage: Boolean(imageData),
+      unitCost,
+      proposedPrice,
+      marginPct,
+      adBudget,
+      category,
+      notes
+    });
+
     const { rows } = await pool.query(
       `INSERT INTO product_tests
-        (phone, category, proposed_price, status, product_name, unit_cost, test_fee, profit_per_unit, margin_pct, notes)
-       VALUES ($1, $2, $3, 'PAID_READY', $4, $5, $6, $7, $8, $9)
+        (phone, category, proposed_price, status, product_name, unit_cost, test_fee, profit_per_unit, margin_pct, notes, image_data, image_score, image_review, ad_budget, est_reach, est_orders)
+       VALUES ($1, $2, $3, 'PAID_READY', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        RETURNING *`,
-      [phone, category, proposedPrice, productName, unitCost, TEST_MODEL_FEE, profitPerUnit, marginPct, notes]
+      [
+        phone,
+        category,
+        proposedPrice,
+        productName,
+        unitCost,
+        TEST_MODEL_FEE,
+        profitPerUnit,
+        marginPct,
+        notes,
+        imageData,
+        evalResult.score,
+        evalResult.reviewText,
+        adBudget,
+        evalResult.estReach,
+        evalResult.estOrders
+      ]
     );
 
     res.status(201).json({ ok: true, test: rows[0] });
@@ -130,7 +220,7 @@ app.get('/', (req, res) => {
           min-height: 100vh;
           padding: 24px 14px;
         }
-        .container { max-width: 820px; margin: 0 auto; }
+        .container { max-width: 860px; margin: 0 auto; }
         .card {
           background: #163829;
           border: 1px solid #c69c6d;
@@ -183,9 +273,23 @@ app.get('/', (req, res) => {
           font-family: inherit;
           font-size: 14px;
         }
+        input[type="file"] { padding: 8px; }
         input:focus, textarea:focus {
           outline: none;
           border-color: #c69c6d;
+        }
+        .img-preview-wrap {
+          margin-top: 8px;
+          display: none;
+          align-items: center;
+          gap: 12px;
+        }
+        .img-preview {
+          width: 86px;
+          height: 86px;
+          object-fit: cover;
+          border-radius: 8px;
+          border: 1px solid #c69c6d;
         }
         .preview-box {
           background: #0f291e;
@@ -194,12 +298,12 @@ app.get('/', (req, res) => {
           padding: 14px;
           margin: 12px 0 16px;
           display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+          grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
           gap: 10px;
           text-align: center;
         }
         .metric-label { font-size: 12px; color: #b7cfc3; }
-        .metric-val { font-size: 17px; font-weight: bold; color: #e6c29f; margin-top: 4px; }
+        .metric-val { font-size: 16px; font-weight: bold; color: #e6c29f; margin-top: 4px; }
         button {
           background: #c69c6d;
           color: #0f291e;
@@ -222,8 +326,23 @@ app.get('/', (req, res) => {
           border: 1px solid rgba(198, 156, 109, 0.35);
           border-radius: 10px;
           padding: 14px;
-          margin-bottom: 10px;
+          margin-bottom: 12px;
         }
+        .test-row {
+          display: flex;
+          gap: 14px;
+          align-items: flex-start;
+          flex-wrap: wrap;
+        }
+        .test-thumb {
+          width: 78px;
+          height: 78px;
+          object-fit: cover;
+          border-radius: 8px;
+          border: 1px solid #c69c6d;
+          flex-shrink: 0;
+        }
+        .test-body { flex: 1; min-width: 220px; }
         .test-top {
           display: flex;
           justify-content: space-between;
@@ -237,10 +356,19 @@ app.get('/', (req, res) => {
         .test-stats {
           display: flex;
           flex-wrap: wrap;
-          gap: 14px;
+          gap: 12px;
           font-size: 13px;
           color: #e6f2ec;
           margin-top: 8px;
+        }
+        .review-box {
+          margin-top: 8px;
+          padding: 8px 10px;
+          border-radius: 8px;
+          background: rgba(198, 156, 109, 0.1);
+          font-size: 12px;
+          color: #f3dcc0;
+          line-height: 1.6;
         }
       </style>
     </head>
@@ -250,7 +378,7 @@ app.get('/', (req, res) => {
           <div class="header-top">
             <div>
               <h1>TEST PRODUCT BY MEGA</h1>
-              <p>منصة الاختبار الافتراضي للمنتجات والنماذج — تسعير، هوامش ربح، وحفظ مباشر في قاعدة البيانات.</p>
+              <p>منصة الاختبار الافتراضي للمنتجات والنماذج — تسعير، تقييم صورة، ومحاكاة الحملات وتقدير الطلب.</p>
             </div>
             <div class="badge">رسوم النموذج الاختباري: 50 جنيه</div>
           </div>
@@ -259,37 +387,50 @@ app.get('/', (req, res) => {
         </div>
 
         <div class="card">
-          <h2>إضافة نموذج اختبار وحساب التسعير والهامش</h2>
+          <h2>إضافة نموذج اختبار + رفع صورة + محاكاة الحملة</h2>
           <form id="testForm" onsubmit="saveTest(event)">
             <div class="grid">
               <div class="field">
                 <label>رقم الهاتف (لربط الحساب) *</label>
-                <input id="phone" type="text" required placeholder="مثال: 01012345678" />
+                <input id="phone" type="text" required placeholder="مثال: 01090714733" />
               </div>
               <div class="field">
                 <label>اسم المنتج أو النموذج *</label>
-                <input id="product_name" type="text" required placeholder="مثال: ستاند شحن خشبي 3 في 1" />
+                <input id="product_name" type="text" required placeholder="مثال: ترابيزة ركنه" />
               </div>
               <div class="field">
                 <label>التصنيف *</label>
-                <input id="category" type="text" required placeholder="مثال: إكسسوارات / ديكور / أثاث" />
+                <input id="category" type="text" required placeholder="مثال: أثاث منزلي" />
               </div>
             </div>
 
             <div class="grid">
               <div class="field">
                 <label>تكلفة الوحدة (جنيه)</label>
-                <input id="unit_cost" type="number" step="0.01" min="0" value="0" oninput="updateCalc()" />
+                <input id="unit_cost" type="number" step="0.01" min="0" value="0" oninput="updateSim()" />
               </div>
               <div class="field">
                 <label>سعر البيع المقترح (جنيه) *</label>
-                <input id="proposed_price" type="number" step="0.01" min="0" required value="0" oninput="updateCalc()" />
+                <input id="proposed_price" type="number" step="0.01" min="0" required value="0" oninput="updateSim()" />
+              </div>
+              <div class="field">
+                <label>ميزانية حملة اختبارية (جنيه)</label>
+                <input id="ad_budget" type="number" step="1" min="0" value="500" oninput="updateSim()" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label>رفع صورة المنتج (اختياري — يُفضل أقل من 2 ميجابايت)</label>
+              <input id="product_image" type="file" accept="image/*" onchange="handleImageChange(event)" />
+              <div id="imgPreviewWrap" class="img-preview-wrap">
+                <img id="imgPreview" class="img-preview" alt="معاينة الصورة" />
+                <span id="imgInfo" class="test-meta"></span>
               </div>
             </div>
 
             <div class="preview-box">
               <div>
-                <div class="metric-label">ربح الوحدة المتوقع</div>
+                <div class="metric-label">ربح الوحدة</div>
                 <div id="calcProfit" class="metric-val">0.00 ج.م</div>
               </div>
               <div>
@@ -297,17 +438,25 @@ app.get('/', (req, res) => {
                 <div id="calcMargin" class="metric-val">0.00%</div>
               </div>
               <div>
-                <div class="metric-label">تكلفة اختبار النموذج</div>
+                <div class="metric-label">الوصول التقديري</div>
+                <div id="calcReach" class="metric-val">0</div>
+              </div>
+              <div>
+                <div class="metric-label">الطلب التقديري</div>
+                <div id="calcOrders" class="metric-val">0 طلب</div>
+              </div>
+              <div>
+                <div class="metric-label">رسوم النموذج</div>
                 <div class="metric-val">50.00 ج.م</div>
               </div>
             </div>
 
             <div class="field">
               <label>ملاحظات أولية عن النموذج</label>
-              <textarea id="notes" rows="2" placeholder="أي تفاصيل عن الخامة أو الجمهور المستهدف..."></textarea>
+              <textarea id="notes" rows="2" placeholder="أي تفاصيل عن الخامة أو المقاسات أو الجمهور المستهدف..."></textarea>
             </div>
 
-            <button type="submit" id="submitBtn">حفظ النموذج في قاعدة البيانات</button>
+            <button type="submit" id="submitBtn">حفظ النموذج وتقييمه في قاعدة البيانات</button>
             <div id="formStatus" class="status"></div>
           </form>
         </div>
@@ -319,14 +468,48 @@ app.get('/', (req, res) => {
       </div>
 
       <script>
-        function updateCalc() {
+        let currentImageBase64 = '';
+
+        function handleImageChange(e) {
+          const file = e.target.files && e.target.files[0];
+          const wrap = document.getElementById('imgPreviewWrap');
+          const img = document.getElementById('imgPreview');
+          const info = document.getElementById('imgInfo');
+
+          if (!file) {
+            currentImageBase64 = '';
+            wrap.style.display = 'none';
+            return;
+          }
+
+          const reader = new FileReader();
+          reader.onload = function(ev) {
+            currentImageBase64 = String(ev.target.result || '');
+            img.src = currentImageBase64;
+            const kb = Math.round(file.size / 1024);
+            info.textContent = file.name + ' (' + kb + ' KB)';
+            wrap.style.display = 'flex';
+          };
+          reader.readAsDataURL(file);
+        }
+
+        function updateSim() {
           const cost = parseFloat(document.getElementById('unit_cost').value) || 0;
           const price = parseFloat(document.getElementById('proposed_price').value) || 0;
+          const budgetInput = parseFloat(document.getElementById('ad_budget').value);
+          const budget = (!isNaN(budgetInput) && budgetInput > 0) ? budgetInput : 500;
+
           const profit = price - cost;
           const margin = price > 0 ? ((profit / price) * 100) : 0;
+          const reach = Math.round((budget / 45) * 1000);
+          const priceFactor = price > 5000 ? 0.65 : price > 1500 ? 0.85 : 1.0;
+          const marginFactor = margin >= 35 ? 1.15 : margin >= 15 ? 1.0 : 0.7;
+          const orders = Math.max(0, Math.round((budget / 140) * priceFactor * marginFactor));
 
           document.getElementById('calcProfit').textContent = profit.toFixed(2) + ' ج.م';
           document.getElementById('calcMargin').textContent = margin.toFixed(2) + '%';
+          document.getElementById('calcReach').textContent = reach.toLocaleString();
+          document.getElementById('calcOrders').textContent = orders + ' طلب';
         }
 
         async function checkHealth() {
@@ -356,17 +539,25 @@ app.get('/', (req, res) => {
             }
             listEl.innerHTML = data.tests.map(t => \`
               <div class="test-item">
-                <div class="test-top">
-                  <span class="test-name">\${escapeHtml(t.product_name || t.category)}</span>
-                  <span class="test-meta">\${escapeHtml(t.category || 'عام')} • هاتف: \${escapeHtml(t.phone || '')} • \${escapeHtml(t.status || '')} • رسوم الاختبار: \${Number(t.test_fee || 50).toFixed(0)} ج.م</span>
+                <div class="test-row">
+                  \${t.image_data ? '<img class="test-thumb" src="' + t.image_data + '" alt="صورة المنتج" />' : ''}
+                  <div class="test-body">
+                    <div class="test-top">
+                      <span class="test-name">\${escapeHtml(t.product_name || t.category)}</span>
+                      <span class="test-meta">\${escapeHtml(t.category || 'عام')} • هاتف: \${escapeHtml(t.phone || '')} • \${escapeHtml(t.status || '')} • رسوم الاختبار: \${Number(t.test_fee || 50).toFixed(0)} ج.م</span>
+                    </div>
+                    <div class="test-stats">
+                      <span>التكلفة: <strong>\${Number(t.unit_cost || 0).toFixed(2)} ج.م</strong></span>
+                      <span>السعر المقترح: <strong>\${Number(t.proposed_price || 0).toFixed(2)} ج.م</strong></span>
+                      <span>الربح/وحدة: <strong>\${Number(t.profit_per_unit || 0).toFixed(2)} ج.م</strong></span>
+                      <span>الهامش: <strong>\${Number(t.margin_pct || 0).toFixed(2)}%</strong></span>
+                      <span>الوصول: <strong>\${Number(t.est_reach || 0).toLocaleString()}</strong></span>
+                      <span>الطلب المتوقع: <strong>\${Number(t.est_orders || 0)} طلب</strong></span>
+                    </div>
+                    \${t.image_review ? '<div class="review-box">' + escapeHtml(t.image_review) + '</div>' : ''}
+                    \${t.notes ? '<p style="margin-top:8px;">' + escapeHtml(t.notes) + '</p>' : ''}
+                  </div>
                 </div>
-                <div class="test-stats">
-                  <span>التكلفة: <strong>\${Number(t.unit_cost || 0).toFixed(2)} ج.م</strong></span>
-                  <span>السعر المقترح: <strong>\${Number(t.proposed_price || 0).toFixed(2)} ج.م</strong></span>
-                  <span>الربح/وحدة: <strong>\${Number(t.profit_per_unit || 0).toFixed(2)} ج.م</strong></span>
-                  <span>الهامش: <strong>\${Number(t.margin_pct || 0).toFixed(2)}%</strong></span>
-                </div>
-                \${t.notes ? '<p style="margin-top:8px;">' + escapeHtml(t.notes) + '</p>' : ''}
               </div>
             \`).join('');
           } catch (e) {
@@ -379,7 +570,7 @@ app.get('/', (req, res) => {
           const btn = document.getElementById('submitBtn');
           const statusEl = document.getElementById('formStatus');
           btn.disabled = true;
-          statusEl.textContent = 'جاري الحفظ في Supabase...';
+          statusEl.textContent = 'جاري الحفظ والتقييم في Supabase...';
 
           const payload = {
             phone: document.getElementById('phone').value,
@@ -387,7 +578,9 @@ app.get('/', (req, res) => {
             category: document.getElementById('category').value,
             unit_cost: document.getElementById('unit_cost').value,
             proposed_price: document.getElementById('proposed_price').value,
-            notes: document.getElementById('notes').value
+            ad_budget: document.getElementById('ad_budget').value,
+            notes: document.getElementById('notes').value,
+            image_data: currentImageBase64
           };
 
           try {
@@ -400,9 +593,11 @@ app.get('/', (req, res) => {
             if (!data.ok) {
               statusEl.textContent = 'خطأ: ' + data.error;
             } else {
-              statusEl.textContent = 'تم حفظ النموذج بنجاح!';
+              statusEl.textContent = 'تم حفظ النموذج وتقييمه بنجاح!';
               document.getElementById('testForm').reset();
-              updateCalc();
+              currentImageBase64 = '';
+              document.getElementById('imgPreviewWrap').style.display = 'none';
+              updateSim();
               await loadTests();
             }
           } catch (err) {
@@ -418,7 +613,7 @@ app.get('/', (req, res) => {
           }[m]));
         }
 
-        updateCalc();
+        updateSim();
         loadTests();
       </script>
     </body>
