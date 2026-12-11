@@ -90,10 +90,9 @@ function evaluateProduct({ hasImage, unitCost, proposedPrice, marginPct, adBudge
 
   score = Math.max(10, Math.min(98, score));
 
-  // تقدير الحملة والطلب بناءً على ميزانية الاختبار والسعر والهامش
   const budget = Math.max(0, Number(adBudget) || 0);
   const effectiveBudget = budget > 0 ? budget : 500;
-  const cpm = 45; // تقدير متوسط تكلفة الألف ظهور بالجنيه
+  const cpm = 45;
   const estReach = Math.round((effectiveBudget / cpm) * 1000);
   const priceFactor = proposedPrice > 5000 ? 0.65 : proposedPrice > 1500 ? 0.85 : 1.0;
   const marginFactor = marginPct >= 35 ? 1.15 : marginPct >= 15 ? 1.0 : 0.7;
@@ -320,6 +319,12 @@ app.get('/', (req, res) => {
           color: #e6c29f;
           border: 1px solid #c69c6d;
         }
+        button.pdf-btn {
+          padding: 6px 12px;
+          font-size: 12px;
+          background: #c69c6d;
+          color: #0f291e;
+        }
         .status { margin-top: 10px; font-size: 13px; color: #9be7c4; }
         .test-item {
           background: #0f291e;
@@ -370,6 +375,12 @@ app.get('/', (req, res) => {
           color: #f3dcc0;
           line-height: 1.6;
         }
+        .actions-row {
+          margin-top: 10px;
+          display: flex;
+          justify-content: flex-end;
+          gap: 8px;
+        }
       </style>
     </head>
     <body>
@@ -378,7 +389,7 @@ app.get('/', (req, res) => {
           <div class="header-top">
             <div>
               <h1>TEST PRODUCT BY MEGA</h1>
-              <p>منصة الاختبار الافتراضي للمنتجات والنماذج — تسعير، تقييم صورة، ومحاكاة الحملات وتقدير الطلب.</p>
+              <p>منصة الاختبار الافتراضي للمنتجات والنماذج — تسعير، تقييم صورة، محاكاة طلب، وتقارير PDF.</p>
             </div>
             <div class="badge">رسوم النموذج الاختباري: 50 جنيه</div>
           </div>
@@ -392,15 +403,15 @@ app.get('/', (req, res) => {
             <div class="grid">
               <div class="field">
                 <label>رقم الهاتف (لربط الحساب) *</label>
-                <input id="phone" type="text" required placeholder="مثال: 01090714733" />
+                <input id="phone" type="text" required placeholder="مثال: 01133136932" />
               </div>
               <div class="field">
                 <label>اسم المنتج أو النموذج *</label>
-                <input id="product_name" type="text" required placeholder="مثال: ترابيزة ركنه" />
+                <input id="product_name" type="text" required placeholder="مثال: حامل اقلام مكتب" />
               </div>
               <div class="field">
                 <label>التصنيف *</label>
-                <input id="category" type="text" required placeholder="مثال: أثاث منزلي" />
+                <input id="category" type="text" required placeholder="مثال: ديكور مكتبي" />
               </div>
             </div>
 
@@ -469,6 +480,7 @@ app.get('/', (req, res) => {
 
       <script>
         let currentImageBase64 = '';
+        let loadedTestsMap = {};
 
         function handleImageChange(e) {
           const file = e.target.files && e.target.files[0];
@@ -524,6 +536,103 @@ app.get('/', (req, res) => {
           }
         }
 
+        function exportPdfReport(id) {
+          const t = loadedTestsMap[id];
+          if (!t) return;
+
+          const win = window.open('', '_blank', 'width=820,height=900');
+          if (!win) {
+            alert('يرجى السماح بفتح النوافذ المنبثقة لتصدير تقرير PDF');
+            return;
+          }
+
+          const title = escapeHtml(t.product_name || t.category || 'نموذج اختباري');
+          const category = escapeHtml(t.category || 'عام');
+          const phone = escapeHtml(t.phone || '');
+          const cost = Number(t.unit_cost || 0).toFixed(2);
+          const price = Number(t.proposed_price || 0).toFixed(2);
+          const profit = Number(t.profit_per_unit || 0).toFixed(2);
+          const margin = Number(t.margin_pct || 0).toFixed(2);
+          const fee = Number(t.test_fee || 50).toFixed(2);
+          const budget = Number(t.ad_budget || 500).toFixed(2);
+          const reach = Number(t.est_reach || 0).toLocaleString();
+          const orders = Number(t.est_orders || 0);
+          const review = escapeHtml(t.image_review || 'لا يوجد تقييم مسجل');
+          const notes = escapeHtml(t.notes || 'لا توجد ملاحظات إضافية');
+          const imgHtml = t.image_data
+            ? '<img src="' + t.image_data + '" style="max-width:210px;max-height:210px;border-radius:10px;border:1px solid #c69c6d;object-fit:cover;" />'
+            : '<div style="padding:16px;border:1px dashed #c69c6d;border-radius:8px;color:#555;">لا توجد صورة مرفقة</div>';
+
+          win.document.write(\`
+            <!DOCTYPE html>
+            <html lang="ar" dir="rtl">
+            <head>
+              <meta charset="UTF-8" />
+              <title>تقرير - \${title}</title>
+              <style>
+                body { font-family: Tahoma, Arial, sans-serif; margin: 28px; color: #163829; background: #fff; }
+                .banner { background: #0f291e; color: #e6c29f; padding: 18px 22px; border-radius: 12px; border: 2px solid #c69c6d; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+                .banner h1 { margin: 0; font-size: 20px; }
+                .banner span { font-size: 12px; color: #f3dcc0; }
+                .sec { margin-top: 20px; border: 1px solid #d7c3a5; border-radius: 10px; padding: 16px; background: #fcfaf6; }
+                .sec h2 { margin: 0 0 12px; font-size: 15px; color: #0f291e; border-bottom: 1px solid #e5d5bc; padding-bottom: 6px; }
+                .top-flex { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+                .kv-grid { display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+                .kv { background: #fff; border: 1px solid #e5d5bc; border-radius: 8px; padding: 10px; }
+                .kv .k { font-size: 11px; color: #5b6d65; }
+                .kv .v { font-size: 14px; font-weight: bold; color: #0f291e; margin-top: 4px; }
+                .print-bar { margin-bottom: 16px; text-align: left; }
+                .print-bar button { background: #0f291e; color: #e6c29f; border: 1px solid #c69c6d; padding: 8px 16px; border-radius: 8px; cursor: pointer; font-weight: bold; }
+                @media print { .print-bar { display: none; } body { margin: 12px; } }
+              </style>
+            </head>
+            <body>
+              <div class="print-bar"><button onclick="window.print()">حفظ / طباعة PDF</button></div>
+              <div class="banner">
+                <div>
+                  <h1>TEST PRODUCT BY MEGA</h1>
+                  <div>تقرير الاختبار الافتراضي للمنتج وتحليل الجدوى والطلب</div>
+                </div>
+                <span>رسوم النموذج الاختباري: \${fee} ج.م</span>
+              </div>
+
+              <div class="sec">
+                <h2>بيانات المنتج والصورة</h2>
+                <div class="top-flex">
+                  \${imgHtml}
+                  <div style="flex:1;min-width:220px;">
+                    <p><strong>اسم المنتج:</strong> \${title}</p>
+                    <p><strong>التصنيف:</strong> \${category}</p>
+                    <p><strong>رقم الهاتف:</strong> \${phone}</p>
+                    <p><strong>ملاحظات:</strong> \${notes}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sec">
+                <h2>التسعير والهوامش ومحاكاة الطلب</h2>
+                <div class="kv-grid">
+                  <div class="kv"><div class="k">تكلفة الوحدة</div><div class="v">\${cost} ج.م</div></div>
+                  <div class="kv"><div class="k">السعر المقترح</div><div class="v">\${price} ج.م</div></div>
+                  <div class="kv"><div class="k">ربح الوحدة</div><div class="v">\${profit} ج.م</div></div>
+                  <div class="kv"><div class="k">هامش الربح</div><div class="v">\${margin}%</div></div>
+                  <div class="kv"><div class="k">ميزانية الحملة</div><div class="v">\${budget} ج.م</div></div>
+                  <div class="kv"><div class="k">الوصول / الطلب المتوقع</div><div class="v">\${reach} | \${orders} طلب</div></div>
+                </div>
+              </div>
+
+              <div class="sec">
+                <h2>التقييم البصري والتوصيات</h2>
+                <p style="line-height:1.7;">\${review}</p>
+              </div>
+
+              <script>setTimeout(() => { try { window.print(); } catch(e) {} }, 350);</script>
+            </body>
+            </html>
+          \`);
+          win.document.close();
+        }
+
         async function loadTests() {
           const listEl = document.getElementById('testsList');
           try {
@@ -537,6 +646,9 @@ app.get('/', (req, res) => {
               listEl.innerHTML = '<p>لا توجد نماذج محفوظة بعد. أضف أول نموذج بالأعلى.</p>';
               return;
             }
+            loadedTestsMap = {};
+            data.tests.forEach(t => { loadedTestsMap[t.id] = t; });
+
             listEl.innerHTML = data.tests.map(t => \`
               <div class="test-item">
                 <div class="test-row">
@@ -556,6 +668,9 @@ app.get('/', (req, res) => {
                     </div>
                     \${t.image_review ? '<div class="review-box">' + escapeHtml(t.image_review) + '</div>' : ''}
                     \${t.notes ? '<p style="margin-top:8px;">' + escapeHtml(t.notes) + '</p>' : ''}
+                    <div class="actions-row">
+                      <button class="pdf-btn" onclick="exportPdfReport(\${t.id})">تصدير تقرير PDF</button>
+                    </div>
                   </div>
                 </div>
               </div>
