@@ -203,10 +203,14 @@ app.post('/api/tests', async (req, res) => {
   }
 });
 
-app.get('*', (req, res) => {
+app.use((req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log('TEST PRODUCT BY MEGA server running on port', PORT);
+});
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log('TEST PRODUCT BY MEGA server running on port', PORT);
