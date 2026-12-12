@@ -147,6 +147,18 @@ function evaluateProduct(o) {
 }
 
 // ---------- Gemini ----------
+function buildGeminiBody(modelName, parts) {
+  const body = {
+    contents: [{ parts: parts }],
+    generationConfig: { maxOutputTokens: 3000, temperature: 0.7 }
+  };
+  // تعطيل التفكير الداخلي في 2.5 لتسريع الرد وتفادي مهلة Vercel
+  if (modelName.indexOf('2.5') !== -1) {
+    body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return body;
+}
+
 async function analyzeWithGemini(o) {
   const fallbackEval = o.fallbackEval;
   const apiKey = process.env.GEMINI_API_KEY;
@@ -189,7 +201,7 @@ async function analyzeWithGemini(o) {
   for (let i = 0; i < modelsToTry.length; i++) {
     const modelName = modelsToTry[i];
     const controller = new AbortController();
-    const timeout = setTimeout(function () { controller.abort(); }, 25000);
+    const timeout = setTimeout(function () { controller.abort(); }, 28000);
     try {
       const resp = await fetch(
         'https://generativelanguage.googleapis.com/v1beta/models/' +
@@ -197,7 +209,7 @@ async function analyzeWithGemini(o) {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          body: JSON.stringify({ contents: [{ parts: parts }] }),
+          body: JSON.stringify(buildGeminiBody(modelName, parts)),
           signal: controller.signal
         }
       );
@@ -229,7 +241,7 @@ async function analyzeWithGemini(o) {
 
   console.error('analyzeWithGemini failed, using fallbackEval:', errors.join(' | '));
   return Object.assign({}, fallbackEval, {
-    reviewText: '[تقييم احتياطي مؤقت - تعذر الوصول للتحليل الذكي الآن]\n' + fallbackEval.reviewText
+    reviewText: '[تقييم احتياطي - فشل الاتصال بـ Gemini: ' + (errors[0] || 'غير محدد').slice(0, 220) + ']\n' + fallbackEval.reviewText
   });
 }
 
@@ -243,6 +255,38 @@ app.get('/api/health', async function (req, res) {
     console.error('health error:', err);
     res.status(500).json({ ok: false, error: 'تعذر الاتصال بقاعدة البيانات: ' + (err && err.message ? err.message : '') });
   }
+});
+
+// فحص مباشر لمفتاح Gemini
+app.get('/api/ai-check', async function (req, res) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.json({ ok: false, error: 'GEMINI_API_KEY غير موجود في متغيرات Vercel (أو لم تعمل Redeploy بعد إضافته)' });
+  }
+  const results = [];
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  for (let i = 0; i < models.length; i++) {
+    const controller = new AbortController();
+    const t = setTimeout(function () { controller.abort(); }, 15000);
+    try {
+      const r = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + models[i] + ':generateContent',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify(buildGeminiBody(models[i], [{ text: 'قل: تمام' }])),
+          signal: controller.signal
+        }
+      );
+      const txt = await r.text();
+      results.push({ model: models[i], status: r.status, ok: r.ok, body: txt.slice(0, 300) });
+    } catch (e) {
+      results.push({ model: models[i], ok: false, error: e && e.message ? e.message : String(e) });
+    } finally {
+      clearTimeout(t);
+    }
+  }
+  res.json({ ok: results.some(function (x) { return x.ok; }), keyLength: apiKey.length, results: results });
 });
 
 // قائمة الاختبارات الخاصة برقم الهاتف (بدون الصور عشان الرد يفضل خفيف)
