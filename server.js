@@ -105,6 +105,7 @@ function evaluateProduct({ hasImage, unitCost, proposedPrice, marginPct, adBudge
 
   return { score, reviewText, estReach, estOrders };
 }
+
 async function analyzeWithGemini({
   productName,
   category,
@@ -119,7 +120,11 @@ async function analyzeWithGemini({
 }) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    return fallbackEval;
+    console.warn('GEMINI_API_KEY is missing; using fallback evaluation.');
+    return {
+      ...fallbackEval,
+      reviewText: '[تقييم احتياطي - لم يتم العثور على GEMINI_API_KEY]\n' + fallbackEval.reviewText
+    };
   }
 
   const prompt = [
@@ -155,52 +160,74 @@ async function analyzeWithGemini({
     }
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const errors = [];
 
-  try {
-    const resp = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' + encodeURIComponent(apiKey),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }]
-        }),
-        signal: controller.signal
+  for (const modelName of modelsToTry) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
+
+    try {
+      const resp = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' +
+          encodeURIComponent(modelName) +
+          ':generateContent?key=' +
+          encodeURIComponent(apiKey),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts }]
+          }),
+          signal: controller.signal
+        }
+      );
+
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        errors.push(modelName + ' HTTP ' + resp.status + ': ' + errBody.slice(0, 200));
+        continue;
       }
-    );
 
-    if (!resp.ok) {
-      return fallbackEval;
+      const json = await resp.json();
+      const aiText =
+        json &&
+        json.candidates &&
+        json.candidates[0] &&
+        json.candidates[0].content &&
+        Array.isArray(json.candidates[0].content.parts)
+          ? json.candidates[0].content.parts.map((p) => p.text || '').join('\n').trim()
+          : '';
+
+      if (!aiText) {
+        errors.push(modelName + ': empty response text');
+        continue;
+      }
+
+      return {
+        score: fallbackEval.score,
+        reviewText: aiText,
+        estReach: fallbackEval.estReach,
+        estOrders: fallbackEval.estOrders
+      };
+    } catch (err) {
+      errors.push(modelName + ': ' + (err && err.message ? err.message : String(err)));
+    } finally {
+      clearTimeout(timeout);
     }
-
-    const json = await resp.json();
-    const aiText =
-      json &&
-      json.candidates &&
-      json.candidates[0] &&
-      json.candidates[0].content &&
-      Array.isArray(json.candidates[0].content.parts)
-        ? json.candidates[0].content.parts.map((p) => p.text || '').join('\n').trim()
-        : '';
-
-    if (!aiText) {
-      return fallbackEval;
-    }
-
-    return {
-      score: fallbackEval.score,
-      reviewText: aiText,
-      estReach: fallbackEval.estReach,
-      estOrders: fallbackEval.estOrders
-    };
-  } catch (err) {
-    return fallbackEval;
-  } finally {
-    clearTimeout(timeout);
   }
+
+  console.error('analyzeWithGemini failed, using fallbackEval:', errors.join(' | '));
+  return {
+    ...fallbackEval,
+    reviewText:
+      '[تقييم احتياطي مؤقت - تعذر الوصول لـ Gemini الآن: ' +
+      (errors[0] || 'غير محدد') +
+      ']\n' +
+      fallbackEval.reviewText
+  };
 }
+
 app.get('/api/health', async (req, res) => {
   try {
     await initDb();
@@ -279,28 +306,29 @@ app.post('/api/tests', async (req, res) => {
       ? Number((((proposedPrice - unitCost) / proposedPrice) * 100).toFixed(2))
       : 0;
 
-   const baseEval = evaluateProduct({
-  hasImage: Boolean(imageData),
-  unitCost,
-  proposedPrice,
-  marginPct,
-  adBudget,
-  category,
-  notes
-});
+    const baseEval = evaluateProduct({
+      hasImage: Boolean(imageData),
+      unitCost,
+      proposedPrice,
+      marginPct,
+      adBudget,
+      category,
+      notes
+    });
 
-const evalResult = await analyzeWithGemini({
-  productName,
-  category,
-  unitCost,
-  proposedPrice,
-  profitPerUnit,
-  marginPct,
-  adBudget,
-  notes,
-  imageData,
-  fallbackEval: baseEval
-});
+    const evalResult = await analyzeWithGemini({
+      productName,
+      category,
+      unitCost,
+      proposedPrice,
+      profitPerUnit,
+      marginPct,
+      adBudget,
+      notes,
+      imageData,
+      fallbackEval: baseEval
+    });
+
     const { rows } = await pool.query(
       `INSERT INTO product_tests
         (phone, category, proposed_price, status, product_name, unit_cost, test_fee, profit_per_unit, margin_pct, notes, image_data, image_score, image_review, ad_budget, est_reach, est_orders)
@@ -371,7 +399,7 @@ const HTML_PAGE = `<!DOCTYPE html>
     .test-name { font-weight: bold; color: #f0cfa8; font-size: 15px; }
     .test-meta { font-size: 12px; color: #b7cfc3; }
     .test-stats { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; color: #e6f2ec; margin-top: 8px; }
-    .review-box { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(198, 156, 109, 0.1); font-size: 12px; color: #f3dcc0; line-height: 1.6; }
+    .review-box { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(198, 156, 109, 0.1); font-size: 12px; color: #f3dcc0; line-height: 1.7; }
     .actions-row { margin-top: 10px; display: flex; justify-content: flex-end; gap: 8px; }
   </style>
 </head>
@@ -450,7 +478,7 @@ const HTML_PAGE = `<!DOCTYPE html>
           </div>
           <div>
             <div class="metric-label">رسوم النموذج</div>
-            <div class="metric-val">50.00 ج.م</div>
+            <div id="calcFee" class="metric-val">50.00 ج.م</div>
           </div>
         </div>
 
@@ -534,8 +562,8 @@ const HTML_PAGE = `<!DOCTYPE html>
       var budget = Number(t.ad_budget || 500).toFixed(2);
       var reach = Number(t.est_reach || 0).toLocaleString();
       var orders = Number(t.est_orders || 0);
-      var review = escapeHtml(t.image_review || 'لا يوجد تقييم مسجل');
-      var notes = escapeHtml(t.notes || 'لا توجد ملاحظات إضافية');
+      var review = formatMultilineHtml(t.image_review || 'لا يوجد تقييم مسجل');
+      var notes = formatMultilineHtml(t.notes || 'لا توجد ملاحظات إضافية');
       var imgHtml = t.image_data ? '<img src="' + t.image_data + '" style="max-width:210px;max-height:210px;border-radius:10px;border:1px solid #c69c6d;object-fit:cover;" />' : '<div style="padding:16px;border:1px dashed #c69c6d;border-radius:8px;color:#555;">لا توجد صورة مرفقة</div>';
 
       var parts = [
@@ -545,7 +573,7 @@ const HTML_PAGE = `<!DOCTYPE html>
         '<div class="banner"><div><h1>TEST PRODUCT BY MEGA</h1><div>تقرير الاختبار الافتراضي للمنتج وتحليل الجدوى والطلب</div></div><span>رسوم النموذج الاختباري: ' + fee + ' ج.م</span></div>',
         '<div class="sec"><h2>بيانات المنتج والصورة</h2><div class="top-flex">' + imgHtml + '<div style="flex:1;min-width:220px;"><p><strong>اسم المنتج:</strong> ' + title + '</p><p><strong>التصنيف:</strong> ' + category + '</p><p><strong>رقم الهاتف:</strong> ' + phone + '</p><p><strong>ملاحظات:</strong> ' + notes + '</p></div></div></div>',
         '<div class="sec"><h2>التسعير والهوامش ومحاكاة الطلب</h2><div class="kv-grid"><div class="kv"><div class="k">تكلفة الوحدة</div><div class="v">' + cost + ' ج.م</div></div><div class="kv"><div class="k">السعر المقترح</div><div class="v">' + price + ' ج.م</div></div><div class="kv"><div class="k">ربح الوحدة</div><div class="v">' + profit + ' ج.م</div></div><div class="kv"><div class="k">هامش الربح</div><div class="v">' + margin + '%</div></div><div class="kv"><div class="k">ميزانية الحملة</div><div class="v">' + budget + ' ج.م</div></div><div class="kv"><div class="k">الوصول / الطلب المتوقع</div><div class="v">' + reach + ' | ' + orders + ' طلب</div></div></div></div>',
-        '<div class="sec"><h2>التقييم البصري والتوصيات</h2><p style="line-height:1.7;">' + review + '</p></div>',
+        '<div class="sec"><h2>التقييم البصري والتوصيات</h2><div style="line-height:1.8;">' + review + '</div></div>',
         '<script>setTimeout(function(){try{window.print();}catch(e){}},350);</' + 'script></body></html>'
       ];
 
@@ -565,11 +593,12 @@ const HTML_PAGE = `<!DOCTYPE html>
 
         listEl.innerHTML = data.tests.map(function(t) {
           var thumbHtml = t.image_data ? '<img class="test-thumb" src="' + t.image_data + '" alt="صورة المنتج" />' : '';
-          var reviewHtml = t.image_review ? '<div class="review-box">' + escapeHtml(t.image_review) + '</div>' : '';
-          var notesHtml = t.notes ? '<p style="margin-top:8px;">' + escapeHtml(t.notes) + '</p>' : '';
+          var reviewHtml = t.image_review ? '<div class="review-box">' + formatMultilineHtml(t.image_review) + '</div>' : '';
+          var notesHtml = t.notes ? '<p style="margin-top:8px;">' + formatMultilineHtml(t.notes) + '</p>' : '';
           return '<div class="test-item"><div class="test-row">' + thumbHtml + '<div class="test-body"><div class="test-top"><span class="test-name">' + escapeHtml(t.product_name || t.category) + '</span><span class="test-meta">' + escapeHtml(t.category || 'عام') + ' • هاتف: ' + escapeHtml(t.phone || '') + ' • ' + escapeHtml(t.status || '') + ' • رسوم الاختبار: ' + Number(t.test_fee || 50).toFixed(0) + ' ج.م</span></div><div class="test-stats"><span>التكلفة: <strong>' + Number(t.unit_cost || 0).toFixed(2) + ' ج.م</strong></span><span>السعر المقترح: <strong>' + Number(t.proposed_price || 0).toFixed(2) + ' ج.م</strong></span><span>الربح/وحدة: <strong>' + Number(t.profit_per_unit || 0).toFixed(2) + ' ج.م</strong></span><span>الهامش: <strong>' + Number(t.margin_pct || 0).toFixed(2) + '%</strong></span><span>الوصول: <strong>' + Number(t.est_reach || 0).toLocaleString() + '</strong></span><span>الطلب المتوقع: <strong>' + Number(t.est_orders || 0) + ' طلب</strong></span></div>' + reviewHtml + notesHtml + '<div class="actions-row"><button class="pdf-btn" onclick="exportPdfReport(' + Number(t.id) + ')">تصدير تقرير PDF</button></div></div></div></div>';
         }).join('');
-} catch (e) { listEl.innerHTML = '<p>حدث خطأ أثناء جلب البيانات: ' + escapeHtml(e && e.message ? e.message : '') + '</p>'; } }
+      } catch (e) { listEl.innerHTML = '<p>حدث خطأ أثناء جلب البيانات: ' + escapeHtml(e && e.message ? e.message : '') + '</p>'; }
+    }
 
     async function saveTest(e) {
       e.preventDefault();
@@ -609,6 +638,10 @@ const HTML_PAGE = `<!DOCTYPE html>
       });
     }
 
+    function formatMultilineHtml(str) {
+      return escapeHtml(str).replace(/\r?\n/g, '<br>');
+    }
+
     updateSim();
     loadTests();
   </script>
@@ -628,3 +661,9 @@ if (!process.env.VERCEL) {
 }
 
 module.exports = app;
+```[cite: 4, 5]
+
+### خطوات التحميل والاختبار
+1. افتح `server.js` في GitHub، امسح الكود القديم، الصق الكود الجديد ده بالكامل، واضغط **Commit changes**[cite: 5].
+2. استنى النشر على Vercel يخلص، وافتح الموقع وعمل `Ctrl + F5`[cite: 5].
+3. أضف منتج جديد وصدّر الـ PDF، وهتبان النتيجة قدامك مباشرة من غير أي لبس[cite: 4, 5].
