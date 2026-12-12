@@ -105,7 +105,99 @@ function evaluateProduct({ hasImage, unitCost, proposedPrice, marginPct, adBudge
 
   return { score, reviewText, estReach, estOrders };
 }
+async function analyzeWithGemini({
+  productName,
+  category,
+  unitCost,
+  proposedPrice,
+  profitPerUnit,
+  marginPct,
+  adBudget,
+  notes,
+  imageData,
+  fallbackEval
+}) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return fallbackEval;
+  }
 
+  const prompt = [
+    'أنت خبير دراسات جدوى وتسويق وتقييم منتجات تجارية.',
+    'حلل المنتج التالي بدقة وباللغة العربية الفصحى الواضحة والمباشرة، وقدم تقريراً مختصراً ومنظماً يتضمن: 1) التقييم البصري للمنتج والصورة (إن وجدت) 2) الجمهور المستهدف وزاوية العرض التسويقية 3) تقييم التسعير والهامش والطلب المتوقع 4) أهم نقاط التحسين أو المخاطر.',
+    'بيانات المنتج:',
+    '- اسم المنتج: ' + (productName || 'غير محدد'),
+    '- التصنيف: ' + (category || 'عام'),
+    '- تكلفة الوحدة: ' + Number(unitCost || 0).toFixed(2) + ' ج.م',
+    '- السعر المقترح: ' + Number(proposedPrice || 0).toFixed(2) + ' ج.م',
+    '- ربح الوحدة: ' + Number(profitPerUnit || 0).toFixed(2) + ' ج.م',
+    '- هامش الربح: ' + Number(marginPct || 0).toFixed(2) + '%',
+    '- ميزانية الحملة الاختبارية: ' + Number(adBudget || 0).toFixed(2) + ' ج.م',
+    '- الوصول التقديري الأولي: ' + Number(fallbackEval.estReach || 0),
+    '- الطلب التقديري الأولي: ' + Number(fallbackEval.estOrders || 0) + ' طلب',
+    '- ملاحظات إضافية: ' + (notes || 'لا توجد')
+  ].join('\n');
+
+  const parts = [{ text: prompt }];
+
+  if (imageData && typeof imageData === 'string' && imageData.startsWith('data:')) {
+    const match = imageData.match(/^data:([^;]+);base64,(.+)$/);
+    if (match) {
+      parts.push({
+        inline_data: {
+          mime_type: match[1],
+          data: match[2]
+        }
+      });
+    }
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const resp = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' + encodeURIComponent(apiKey),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }]
+        }),
+        signal: controller.signal
+      }
+    );
+
+    if (!resp.ok) {
+      return fallbackEval;
+    }
+
+    const json = await resp.json();
+    const aiText =
+      json &&
+      json.candidates &&
+      json.candidates[0] &&
+      json.candidates[0].content &&
+      Array.isArray(json.candidates[0].content.parts)
+        ? json.candidates[0].content.parts.map((p) => p.text || '').join('\n').trim()
+        : '';
+
+    if (!aiText) {
+      return fallbackEval;
+    }
+
+    return {
+      score: fallbackEval.score,
+      reviewText: aiText,
+      estReach: fallbackEval.estReach,
+      estOrders: fallbackEval.estOrders
+    };
+  } catch (err) {
+    return fallbackEval;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 app.get('/api/health', async (req, res) => {
   try {
     await initDb();
@@ -184,16 +276,28 @@ app.post('/api/tests', async (req, res) => {
       ? Number((((proposedPrice - unitCost) / proposedPrice) * 100).toFixed(2))
       : 0;
 
-    const evalResult = evaluateProduct({
-      hasImage: Boolean(imageData),
-      unitCost,
-      proposedPrice,
-      marginPct,
-      adBudget,
-      category,
-      notes
-    });
+   const baseEval = evaluateProduct({
+  hasImage: Boolean(imageData),
+  unitCost,
+  proposedPrice,
+  marginPct,
+  adBudget,
+  category,
+  notes
+});
 
+const evalResult = await analyzeWithGemini({
+  productName,
+  category,
+  unitCost,
+  proposedPrice,
+  profitPerUnit,
+  marginPct,
+  adBudget,
+  notes,
+  imageData,
+  fallbackEval: baseEval
+});
     const { rows } = await pool.query(
       `INSERT INTO product_tests
         (phone, category, proposed_price, status, product_name, unit_cost, test_fee, profit_per_unit, margin_pct, notes, image_data, image_score, image_review, ad_budget, est_reach, est_orders)
