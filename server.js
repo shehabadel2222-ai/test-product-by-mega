@@ -119,9 +119,32 @@ app.get('/api/health', async (req, res) => {
 app.get('/api/tests', async (req, res) => {
   try {
     await initDb();
-    const { rows } = await pool.query('SELECT * FROM product_tests ORDER BY id DESC');
+    const { rows } = await pool.query(`
+      SELECT
+        id,
+        phone,
+        category,
+        proposed_price,
+        status,
+        created_at,
+        COALESCE(product_name, '') AS product_name,
+        COALESCE(unit_cost, 0) AS unit_cost,
+        COALESCE(test_fee, 50) AS test_fee,
+        COALESCE(profit_per_unit, 0) AS profit_per_unit,
+        COALESCE(margin_pct, 0) AS margin_pct,
+        COALESCE(notes, '') AS notes,
+        COALESCE(image_data, '') AS image_data,
+        COALESCE(image_score, 0) AS image_score,
+        COALESCE(image_review, '') AS image_review,
+        COALESCE(ad_budget, 0) AS ad_budget,
+        COALESCE(est_reach, 0) AS est_reach,
+        COALESCE(est_orders, 0) AS est_orders
+      FROM product_tests
+      ORDER BY id DESC
+    `);
     res.json({ ok: true, tests: rows });
   } catch (err) {
+    console.error('GET /api/tests error:', err);
     res.status(500).json({ ok: false, error: err.message });
   }
 });
@@ -439,8 +462,7 @@ const HTML_PAGE = `<!DOCTYPE html>
           var notesHtml = t.notes ? '<p style="margin-top:8px;">' + escapeHtml(t.notes) + '</p>' : '';
           return '<div class="test-item"><div class="test-row">' + thumbHtml + '<div class="test-body"><div class="test-top"><span class="test-name">' + escapeHtml(t.product_name || t.category) + '</span><span class="test-meta">' + escapeHtml(t.category || 'عام') + ' • هاتف: ' + escapeHtml(t.phone || '') + ' • ' + escapeHtml(t.status || '') + ' • رسوم الاختبار: ' + Number(t.test_fee || 50).toFixed(0) + ' ج.م</span></div><div class="test-stats"><span>التكلفة: <strong>' + Number(t.unit_cost || 0).toFixed(2) + ' ج.م</strong></span><span>السعر المقترح: <strong>' + Number(t.proposed_price || 0).toFixed(2) + ' ج.م</strong></span><span>الربح/وحدة: <strong>' + Number(t.profit_per_unit || 0).toFixed(2) + ' ج.م</strong></span><span>الهامش: <strong>' + Number(t.margin_pct || 0).toFixed(2) + '%</strong></span><span>الوصول: <strong>' + Number(t.est_reach || 0).toLocaleString() + '</strong></span><span>الطلب المتوقع: <strong>' + Number(t.est_orders || 0) + ' طلب</strong></span></div>' + reviewHtml + notesHtml + '<div class="actions-row"><button class="pdf-btn" onclick="exportPdfReport(' + Number(t.id) + ')">تصدير تقرير PDF</button></div></div></div></div>';
         }).join('');
-      } catch (e) { listEl.innerHTML = '<p>حدث خطأ أثناء جلب البيانات.</p>'; }
-    }
+} catch (e) { listEl.innerHTML = '<p>حدث خطأ أثناء جلب البيانات: ' + escapeHtml(e && e.message ? e.message : '') + '</p>'; } }
 
     async function saveTest(e) {
       e.preventDefault();
