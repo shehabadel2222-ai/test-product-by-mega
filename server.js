@@ -147,16 +147,14 @@ function evaluateProduct(o) {
 }
 
 // ---------- Gemini ----------
+// أسماء مستعارة بتتحدث تلقائياً من Google، فمتتقفلش مع كل إصدار جديد
+const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite'];
+
 function buildGeminiBody(modelName, parts) {
-  const body = {
+  return {
     contents: [{ parts: parts }],
-    generationConfig: { maxOutputTokens: 3000, temperature: 0.7 }
+    generationConfig: { maxOutputTokens: 8000 }
   };
-  // تعطيل التفكير الداخلي في 2.5 لتسريع الرد وتفادي مهلة Vercel
-  if (modelName.indexOf('2.5') !== -1) {
-    body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
-  return body;
 }
 
 async function analyzeWithGemini(o) {
@@ -195,13 +193,13 @@ async function analyzeWithGemini(o) {
     if (match) parts.push({ inline_data: { mime_type: match[1], data: match[2] } });
   }
 
-  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const modelsToTry = GEMINI_MODELS;
   const errors = [];
 
   for (let i = 0; i < modelsToTry.length; i++) {
     const modelName = modelsToTry[i];
     const controller = new AbortController();
-    const timeout = setTimeout(function () { controller.abort(); }, 28000);
+    const timeout = setTimeout(function () { controller.abort(); }, 50000);
     try {
       const resp = await fetch(
         'https://generativelanguage.googleapis.com/v1beta/models/' +
@@ -264,7 +262,7 @@ app.get('/api/ai-check', async function (req, res) {
     return res.json({ ok: false, error: 'GEMINI_API_KEY غير موجود في متغيرات Vercel (أو لم تعمل Redeploy بعد إضافته)' });
   }
   const results = [];
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const models = GEMINI_MODELS;
   for (let i = 0; i < models.length; i++) {
     const controller = new AbortController();
     const t = setTimeout(function () { controller.abort(); }, 15000);
